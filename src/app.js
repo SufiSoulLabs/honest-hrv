@@ -10,14 +10,14 @@ import {
   toOpticalDensity,
   refineFiducialsMatchedFilter,
   detectFrameDrops,
-} from './dsp.js?v=3.8';
-import { analyzeSession, computeBaseline } from './hrv.js?v=3.8';
-import { startCameraCapture, startSimulatedCapture, listRearCameras } from './camera.js?v=3.8';
-import { createStorage, exportSessionsCsv, exportSessionsJson } from './storage.js?v=3.8';
-import { drawLiveWaveform, drawTachogram, drawBaselineChart } from './charts.js?v=3.8';
+} from './dsp.js?v=3.9';
+import { analyzeSession, computeBaseline } from './hrv.js?v=3.9';
+import { startCameraCapture, startSimulatedCapture, listRearCameras } from './camera.js?v=3.9';
+import { createStorage, exportSessionsCsv, exportSessionsJson } from './storage.js?v=3.9';
+import { drawLiveWaveform, drawTachogram, drawBaselineChart } from './charts.js?v=3.9';
 
-const WARMUP_MS = 5000;
-const AE_LOCK_DELAY_MS = 2000;
+const WARMUP_MS = 5500;
+const AE_LOCK_DELAY_MS = 1200;
 const PRE_PAD_MS = 2000;
 const FINGER_LOSS_ABORT_MS = 1600;
 const LIVE_WINDOW_FRAMES = 150;
@@ -494,10 +494,10 @@ function handleFrame(frame) {
     }
 
     if (elapsed >= WARMUP_MS) {
-      // Score only the post-AE-lock tail of warm-up so pre-lock exposure ramps never spoof channel SNR
+      // Score only the post-AE-lock tail (~4.1s) so pre-lock exposure ramps never spoof channel SNR
       const aeCutMs = state.warmupStartMs + AE_LOCK_DELAY_MS + 200;
       const postLockIdx = state.warmupTimestamps.findIndex((wt) => wt >= aeCutMs);
-      const useSlice = postLockIdx > 0 && state.warmupTimestamps.length - postLockIdx >= 45;
+      const useSlice = postLockIdx > 0 && state.warmupTimestamps.length - postLockIdx >= 75;
       const scoreTs = useSlice ? state.warmupTimestamps.slice(postLockIdx) : state.warmupTimestamps;
       const sliceGrid = (grid) =>
         useSlice
@@ -505,12 +505,20 @@ function handleFrame(frame) {
           : grid;
 
       // Lock the top non-saturated highest-SNR spatial blocks + channel for the entire recording
-      const pick = selectBestSpatialBlocks(
+      let pick = selectBestSpatialBlocks(
         scoreTs,
         sliceGrid(state.warmupRedBlocks),
         sliceGrid(state.warmupGreenBlocks),
         8
       );
+      if (useSlice && (pick.redScore ?? 0) <= 0 && (pick.greenScore ?? 0) <= 0) {
+        pick = selectBestSpatialBlocks(
+          state.warmupTimestamps,
+          state.warmupRedBlocks,
+          state.warmupGreenBlocks,
+          8
+        );
+      }
       state.activeChannel = pick.channel;
       state.activeBlocks = pick.blockIndices;
       state.channelScores = {
@@ -903,7 +911,7 @@ els.btnCopyDebug.addEventListener('click', async () => {
   const r = state.lastResult;
   if (!r) return;
   const payload = JSON.stringify({
-    v: '3.8',
+    v: '3.9',
     status: r.status,
     reasons: r.reasons,
     rmssd: +r.rmssd.toFixed(2),
