@@ -495,3 +495,66 @@ test('computeTemplateSQI preserves healthy human 58 BPM PPG with prominent dicro
   assert.ok(sqi.medianCorrelation > 0.9, `Real dicrotic-notch PPG SQI must be > 0.90, got ${sqi.medianCorrelation.toFixed(3)}`);
   assert.ok(err < 1.0, `Expected <1.0 ms error on dicrotic-notch PPG, got ${err.toFixed(2)} ms`);
 });
+
+test('two-stage detector eliminates missed beats on weak 0.37% PI + 55% breathing modulation', () => {
+  const tr = generateTrueBeats({ durationMs: 65000, baseIbiMs: 833, rsaAmplitudeMs: 35, rsaFreqHz: 0.2, seed: 5 });
+  const ts = [];
+  const vals = [];
+  let s = 99 >>> 0;
+  const rand = () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = 0; i <= 1950; i++) {
+    const t = i * 33.333;
+    const respAmp = 1.0 + 0.55 * Math.sin(2 * Math.PI * 0.2 * (t / 1000));
+    let vol = 0;
+    for (const bt of tr.beatTimesMs) {
+      const u = t - bt;
+      if (u <= 0 || u > 900) continue;
+      const x = u / 55;
+      vol += (x * x * Math.exp(2 - x) * 0.65 + 0.28 * Math.exp(-0.5 * ((u - 290) / 70) ** 2)) * respAmp;
+    }
+    const u1 = Math.max(1e-6, rand());
+    const u2 = rand();
+    const noise = 0.22 * Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    ts.push(t);
+    vals.push(200 - 0.3 * vol + noise);
+  }
+
+  const u = resampleCubicSpline(ts, toOpticalDensity(vals), 250);
+  const f = bandpassZeroPhase(u.values, 250, 0.5, 4.5);
+  const ti = detectFiducialsTI(f, 250, u.startMs, { invert: false }).fiducialTimesMs;
+  const det = ti.filter((t) => t >= 5000 && t <= 63500);
+  const tru = tr.beatTimesMs.filter((t) => t >= 5000 && t <= 63500);
+  assert.ok(
+    Math.abs(det.length - tru.length) <= 1,
+    `Expected <=1 missed/extra beat on weak breathing-modulated PPG, got ${det.length} vs ${tru.length}`
+  );
+});
+
+test('selectBestChannel prefers darker hemoglobin-rich Green (dc=16) over low-contrast 0.35% Red', () => {
+  const tr = generateTrueBeats({ durationMs: 8000, baseIbiMs: 850, rsaAmplitudeMs: 20, seed: 31 });
+  const weakRed = synthesizePpgStream({
+    beatTimesMs: tr.beatTimesMs,
+    durationMs: 8000,
+    fps: 30,
+    dcLevel: 215,
+    acAmplitude: 0.4,
+    noiseStd: 0.18,
+    seed: 32,
+  });
+  const richGreen = synthesizePpgStream({
+    beatTimesMs: tr.beatTimesMs,
+    durationMs: 8000,
+    fps: 30,
+    dcLevel: 16,
+    acAmplitude: 0.85,
+    noiseStd: 0.08,
+    seed: 33,
+  });
+  const choice = selectBestChannel(weakRed, richGreen);
+  assert.equal(choice.channel, 'green');
+});

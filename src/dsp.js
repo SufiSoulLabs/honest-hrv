@@ -181,23 +181,32 @@ export function detectFiducialsTI(filteredSignal, fs = 250, startMs = 0, { inver
   const rms = Math.sqrt(sumSq / n);
   if (rms < 1e-6) return { fiducialTimesMs: [], peakIndices: [] };
 
+  // Stage A: Discover candidate peaks on a smoother <=3.0 Hz copy to suppress 3-4.5 Hz
+  // noise wiggles that split weak-perfusion beats into false extra peaks, while keeping
+  // full-bandwidth p[] for crisp sub-millisecond TI upstroke timing.
+  const lpf3 = butterworthBiquad('lowpass', 3.0, fs);
+  const smooth = filtfiltBiquad(p, lpf3, Math.round(fs * 0.75));
+  let smoothSumSq = 0;
+  for (let i = 0; i < n; i++) smoothSumSq += smooth[i] * smooth[i];
+  const smoothRms = Math.sqrt(smoothSumSq / n);
+  if (smoothRms < 1e-6) return { fiducialTimesMs: [], peakIndices: [] };
+
   const dtMs = 1000 / fs;
-  const refractorySamples = Math.round(0.32 * fs); // max ~187 BPM
+  const baseRefractory = Math.round(0.32 * fs); // max ~187 BPM
   const envHalf = Math.round(1.0 * fs);
 
-  // Step 1: Collect candidate systolic peaks above adaptive local threshold
-  const rawPeaks = [];
+  let rawPeaks = [];
   for (let i = 2; i < n - 2; i++) {
-    if (p[i] > p[i - 1] && p[i] >= p[i + 1] && p[i] > 0.15 * rms) {
-      let localMax = p[i];
+    if (smooth[i] > smooth[i - 1] && smooth[i] >= smooth[i + 1] && smooth[i] > 0.12 * smoothRms) {
+      let localMax = smooth[i];
       const lo = Math.max(0, i - envHalf);
       const hi = Math.min(n - 1, i + envHalf);
       for (let j = lo; j <= hi; j += 4) {
-        if (p[j] > localMax) localMax = p[j];
+        if (smooth[j] > localMax) localMax = smooth[j];
       }
-      if (p[i] >= 0.35 * localMax) {
-        if (rawPeaks.length > 0 && i - rawPeaks[rawPeaks.length - 1] < refractorySamples) {
-          if (p[i] > p[rawPeaks[rawPeaks.length - 1]]) {
+      if (smooth[i] >= 0.22 * localMax) {
+        if (rawPeaks.length > 0 && i - rawPeaks[rawPeaks.length - 1] < baseRefractory) {
+          if (smooth[i] > smooth[rawPeaks[rawPeaks.length - 1]]) {
             rawPeaks[rawPeaks.length - 1] = i;
           }
         } else {
@@ -207,7 +216,44 @@ export function detectFiducialsTI(filteredSignal, fs = 250, startMs = 0, { inver
     }
   }
 
-  // Step 2: For each systolic peak, find diastolic trough + max upstroke slope + TI foot
+  // Adaptive refractory pruning: once heart rate is estimated, prune closely spaced noise/dicrotic splits
+  if (rawPeaks.length >= 6) {
+    const roughIbis = [];
+    for (let i = 1; i < rawPeaks.length; i++) {
+      const ms = (rawPeaks[i] - rawPeaks[i - 1]) * dtMs;
+      if (ms >= 360 && ms <= 1600) roughIbis.push(ms);
+    }
+    if (roughIbis.length >= 5) {
+      const medIbiMs = Math.max(450, Math.min(1350, median(roughIbis)));
+      const adaptRefractory = Math.round((Math.max(320, 0.5 * medIbiMs) / 1000) * fs);
+      const pruned = [];
+      for (const pk of rawPeaks) {
+        if (pruned.length > 0 && pk - pruned[pruned.length - 1] < adaptRefractory) {
+          if (smooth[pk] > smooth[pruned[pruned.length - 1]]) {
+            pruned[pruned.length - 1] = pk;
+          }
+        } else {
+          pruned.push(pk);
+        }
+      }
+      rawPeaks = pruned;
+    }
+  }
+
+  // Snap each discovered peak to the exact local maximum on the full-bandwidth signal p[] (±40 ms)
+  const snapHalf = Math.round(0.04 * fs);
+  for (let idx = 0; idx < rawPeaks.length; idx++) {
+    const center = rawPeaks[idx];
+    let best = center;
+    const lo = Math.max(2, center - snapHalf);
+    const hi = Math.min(n - 3, center + snapHalf);
+    for (let k = lo; k <= hi; k++) {
+      if (p[k] > p[best]) best = k;
+    }
+    rawPeaks[idx] = best;
+  }
+
+  // Stage B: For each systolic peak, find diastolic trough + max upstroke slope + TI foot on full-bandwidth p[]
   const maxLookback = Math.round(0.34 * fs);
   const minLookback = Math.round(0.03 * fs);
   const candidates = [];
@@ -286,12 +332,12 @@ export function detectFiducialsTI(filteredSignal, fs = 250, startMs = 0, { inver
 
   if (candidates.length === 0) return { fiducialTimesMs: [], peakIndices: [] };
 
-  // Drop tiny secondary bumps (e.g. prominent dicrotic notches) < 30% of median pulse swing
+  // Drop tiny secondary bumps < 20% of median pulse swing (preserves breathing-dipped beats)
   const medSwing = median(candidates.map((c) => c.swing));
   const fiducialTimesMs = [];
   const peakIndices = [];
   for (const c of candidates) {
-    if (c.swing >= 0.3 * medSwing) {
+    if (c.swing >= 0.2 * medSwing) {
       fiducialTimesMs.push(c.tTiMs);
       peakIndices.push(c.kPeak);
     }
@@ -563,19 +609,20 @@ export function detectExposureSteps(timestampsMs, values) {
 
 function scoreChannel({ timestampsMs, values, clipPcts = [] }) {
   if (!timestampsMs || timestampsMs.length < 30) {
-    return { score: -1, snr: 0, clipPct: 100, sqi: 0 };
+    return { score: -1, snr: 0, clipPct: 100, sqi: 0, perfusionPct: 0 };
   }
   const meanClip =
     clipPcts.length > 0 ? clipPcts.reduce((a, b) => a + b, 0) / clipPcts.length : 0;
 
-  const { snr, cleanAcRms, dcMean } = computeSignalMetrics(timestampsMs, values);
-  if (dcMean < 25 || cleanAcRms < 0.05) {
-    return { score: 0, snr, clipPct: meanClip, sqi: 0 };
+  const { snr, cleanAcRms, dcMean, perfusionPct } = computeSignalMetrics(timestampsMs, values);
+  // Allow darker hemoglobin-rich Green blocks (dcMean >= 8) to compete when Red has low contrast
+  if (dcMean < 8 || cleanAcRms < 0.03) {
+    return { score: 0, snr, clipPct: meanClip, sqi: 0, perfusionPct };
   }
 
   const uniform = resampleCubicSpline(timestampsMs, values, 250);
   if (uniform.values.length < 250 * 2) {
-    return { score: -1, snr, clipPct: meanClip, sqi: 0 };
+    return { score: -1, snr, clipPct: meanClip, sqi: 0, perfusionPct };
   }
   const pulse = bandpassZeroPhase(uniform.values, 250, 0.5, 4.5);
   const { fiducialTimesMs } = detectFiducialsTI(pulse, 250, uniform.startMs);
@@ -584,9 +631,11 @@ function scoreChannel({ timestampsMs, values, clipPcts = [] }) {
   // Penalize clipped pixels sharply so saturated blocks lose cleanly to unclipped capillaries
   const clipPenalty = meanClip <= 5 ? 1 : Math.max(0.03, 1 - (meanClip - 5) / 30);
   const sqiBonus = Math.max(0.1, medianCorrelation);
-  const score = snr * sqiBonus * clipPenalty;
+  // Modest perfusion bonus prefers high-contrast Green over washed-out 0.3% Red
+  const piBonus = Math.min(2.5, Math.max(0.5, Math.sqrt(Math.max(0.1, perfusionPct))));
+  const score = snr * sqiBonus * clipPenalty * piBonus;
 
-  return { score, snr, clipPct: meanClip, sqi: medianCorrelation };
+  return { score, snr, clipPct: meanClip, sqi: medianCorrelation, perfusionPct };
 }
 
 /**
@@ -606,10 +655,10 @@ export function selectBestChannel(red, green) {
 }
 
 /**
- * Scores a 4x4 grid (16 spatial blocks) for both Red and Green during warm-up and locks the
- * top-K highest-SNR non-saturated blocks + winning channel for the entire recording.
+ * Scores a 4x4 grid (16 spatial blocks) for both Red and Green during warm-up and locks up to
+ * topK highest-SNR non-saturated blocks + winning channel for the entire recording.
  */
-export function selectBestSpatialBlocks(timestampsMs, redBlocks, greenBlocks, topK = 4) {
+export function selectBestSpatialBlocks(timestampsMs, redBlocks, greenBlocks, topK = 8) {
   const evalGrid = (blocks) =>
     blocks
       .map((b, idx) => ({
@@ -621,14 +670,21 @@ export function selectBestSpatialBlocks(timestampsMs, redBlocks, greenBlocks, to
   const redRanked = evalGrid(redBlocks);
   const greenRanked = evalGrid(greenBlocks);
 
-  const topRed = redRanked.slice(0, topK);
-  const topGreen = greenRanked.slice(0, topK);
+  const pickGood = (ranked) => {
+    const best = ranked[0]?.score ?? 0;
+    if (best <= 0) return ranked.slice(0, Math.min(4, topK));
+    const good = ranked.filter((x) => x.score >= best * 0.4).slice(0, topK);
+    return good.length >= 2 ? good : ranked.slice(0, Math.min(4, topK));
+  };
+
+  const topRed = pickGood(redRanked);
+  const topGreen = pickGood(greenRanked);
 
   const redMean = topRed.reduce((acc, x) => acc + Math.max(0, x.score), 0) / Math.max(1, topRed.length);
   const greenMean =
     topGreen.reduce((acc, x) => acc + Math.max(0, x.score), 0) / Math.max(1, topGreen.length);
 
-  const pickGreen = greenMean > redMean * 1.08;
+  const pickGreen = greenMean > redMean * 1.05;
   const chosen = pickGreen ? topGreen : topRed;
   const positive = chosen.filter((c) => c.score > 0);
   const blockIndices = (positive.length > 0 ? positive : chosen).map((c) => c.idx);
@@ -637,6 +693,8 @@ export function selectBestSpatialBlocks(timestampsMs, redBlocks, greenBlocks, to
     channel: pickGreen ? 'green' : 'red',
     blockIndices,
     score: pickGreen ? greenMean : redMean,
+    redScore: redMean,
+    greenScore: greenMean,
   };
 }
 

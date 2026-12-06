@@ -499,10 +499,15 @@ function handleFrame(frame) {
         state.warmupTimestamps,
         state.warmupRedBlocks,
         state.warmupGreenBlocks,
-        4
+        8
       );
       state.activeChannel = pick.channel;
       state.activeBlocks = pick.blockIndices;
+      state.channelScores = {
+        red: +(pick.redScore ?? 0).toFixed(2),
+        green: +(pick.greenScore ?? 0).toFixed(2),
+        roiBlocks: pick.blockIndices.length,
+      };
 
       // Seed the recording buffer with the last PRE_PAD_MS of warm-up using the exact locked spatial mask
       const srcGrid = pick.channel === 'green' ? state.warmupGreenBlocks : state.warmupRedBlocks;
@@ -886,7 +891,7 @@ els.btnCopyDebug.addEventListener('click', async () => {
   const r = state.lastResult;
   if (!r) return;
   const payload = JSON.stringify({
-    v: '3.2',
+    v: '3.3',
     status: r.status,
     reasons: r.reasons,
     rmssd: +r.rmssd.toFixed(2),
@@ -900,6 +905,7 @@ els.btnCopyDebug.addEventListener('click', async () => {
     drops: r.frameDropCount,
     aeSteps: r.aeStepCount,
     ch: r.channel,
+    chScores: state.channelScores || null,
     torch: r.torchOn,
     aeLock: r.aeLocked,
     ibis: r.ibisMs.slice(0, 80).map((x) => Math.round(x)),
