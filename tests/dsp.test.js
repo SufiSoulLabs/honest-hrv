@@ -568,3 +568,45 @@ test('selectBestChannel rejects near-black 8-bit-crushed Green (dc=12) in favor 
   });
   assert.equal(selectBestChannel(cleanRed, brightGreen).channel, 'green');
 });
+
+test('refineFiducialsMatchedFilter re-locks dicrotic-peak jumps back to true systolic foot (zero long-short artifacts)', () => {
+  const tr = generateTrueBeats({ durationMs: 65000, baseIbiMs: 900, rsaAmplitudeMs: 35, seed: 11 });
+  const ts = [];
+  const vals = [];
+  let s = 77 >>> 0;
+  const rand = () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = 0; i <= 1950; i++) {
+    const t = i * 33.333;
+    let vol = 0;
+    for (let b = 0; b < tr.beatTimesMs.length; b++) {
+      const u = t - tr.beatTimesMs[b];
+      if (u <= 0 || u > 900) continue;
+      // Tall variable dicrotic wave (up to 115% of systolic height) that fools amplitude-only peak picking
+      const dHeight = 0.85 + 0.3 * Math.sin(b * 0.9);
+      vol += 1.0 * Math.exp(-0.5 * ((u - 110) / 42) ** 2) + dHeight * Math.exp(-0.5 * ((u - 330) / 85) ** 2);
+    }
+    const u1 = Math.max(1e-6, rand());
+    const u2 = rand();
+    ts.push(t);
+    vals.push(130 - 0.35 * vol + 0.08 * Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2));
+  }
+
+  const u = resampleCubicSpline(ts, toOpticalDensity(vals), 250);
+  const f = bandpassZeroPhase(u.values, 250, 0.5, 4.5);
+  const ti = detectFiducialsTI(f, 250, u.startMs, { invert: false }).fiducialTimesMs;
+  const mf = refineFiducialsMatchedFilter(f, ti, 250, u.startMs, { invert: false }).filter(
+    (t) => t >= 5000 && t <= 63500
+  );
+
+  let dicroticJumps = 0;
+  for (let i = 1; i < mf.length; i++) {
+    const ibi = mf[i] - mf[i - 1];
+    if (ibi > 1100 || ibi < 680) dicroticJumps++;
+  }
+  assert.equal(dicroticJumps, 0, `Expected 0 dicrotic-jump artifacts after template re-lock, got ${dicroticJumps}`);
+});

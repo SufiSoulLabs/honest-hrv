@@ -835,12 +835,101 @@ export function refineFiducialsMatchedFilter(
   for (let i = 0; i < n; i++) sig[i] = sign * filteredSignal[i];
 
   const dt = 1000 / fs;
+
+  // Stage 0: Full-complex (-100ms to +400ms) template re-lock for beats that jumped onto
+  // the dicrotic wave (+200..380ms late) + recovery of real missed beats (r >= 0.75).
+  let current = [...initialFiducialsMs];
+  const fullPre = Math.round(0.1 * fs);
+  const fullPost = Math.round(0.4 * fs);
+  const fullW = fullPre + fullPost + 1;
+  const fullTpl = buildAlignedTemplate(sig, current, fs, startMs, fullPre, fullPost, 2, null);
+
+  if (fullTpl) {
+    const corrFull = (c) => {
+      if (c - fullPre < 0 || c + fullPost >= n) return -1;
+      let sm = 0;
+      for (let j = 0; j < fullW; j++) sm += sig[c - fullPre + j];
+      sm /= fullW;
+      let dot = 0;
+      let s2 = 0;
+      for (let j = 0; j < fullW; j++) {
+        const d = sig[c - fullPre + j] - sm;
+        dot += d * fullTpl[j];
+        s2 += d * d;
+      }
+      return s2 > 1e-12 ? dot / Math.sqrt(s2 * fullW) : -1;
+    };
+
+    const rawIbis = [];
+    for (let i = 1; i < current.length; i++) {
+      const ibi = current[i] - current[i - 1];
+      if (ibi >= 350 && ibi <= 1600) rawIbis.push(ibi);
+    }
+    const medIbi = rawIbis.length >= 5 ? median(rawIbis) : 850;
+
+    // 0a: Re-lock any beat that jumped onto the dicrotic peak (long-short pair or poor full-complex match)
+    const halfRelock = Math.round(0.24 * fs);
+    for (let b = 1; b < current.length - 1; b++) {
+      const prevIbi = current[b] - current[b - 1];
+      const nextIbi = current[b + 1] - current[b];
+      const cNow = Math.round((current[b] - startMs) / dt);
+      const rNow = corrFull(cNow);
+      if (rNow < 0.78 || Math.abs(prevIbi - nextIbi) > 180) {
+        const cMid = Math.round((0.5 * (current[b - 1] + current[b + 1]) - startMs) / dt);
+        let bestC = cNow;
+        let bestR = -1;
+        for (let c = cMid - halfRelock; c <= cMid + halfRelock; c++) {
+          const r = corrFull(c);
+          if (r > bestR) {
+            bestR = r;
+            bestC = c;
+          }
+        }
+        if (bestC !== cNow && bestR > rNow + 0.03 && bestR >= 0.72) {
+          const candMs = startMs + bestC * dt;
+          if (candMs > current[b - 1] + 320 && candMs < current[b + 1] - 320) {
+            current[b] = candMs;
+          }
+        }
+      }
+    }
+
+    // 0b: Recover a genuine missed beat inside a ~2x IBI gap ONLY if a real r >= 0.75 pulse sits at the midpoint
+    const recovered = [current[0]];
+    const halfRecover = Math.round(0.18 * fs);
+    for (let b = 1; b < current.length; b++) {
+      const prev = recovered[recovered.length - 1];
+      const gap = current[b] - prev;
+      if (gap > 1.55 * medIbi && gap < 2.45 * medIbi) {
+        const cMid = Math.round((0.5 * (prev + current[b]) - startMs) / dt);
+        let bestC = -1;
+        let bestR = 0.75;
+        for (let c = cMid - halfRecover; c <= cMid + halfRecover; c++) {
+          const r = corrFull(c);
+          if (r > bestR) {
+            bestR = r;
+            bestC = c;
+          }
+        }
+        if (bestC >= 0) {
+          const midMs = startMs + bestC * dt;
+          if (midMs > prev + 340 && midMs < current[b] - 340) {
+            recovered.push(midMs);
+          }
+        }
+      }
+      recovered.push(current[b]);
+    }
+    current = recovered;
+  }
+
+  // Stage 1-2: 2-pass tight systolic matched-filter sub-millisecond alignment (±28 ms)
+  const anchors = [...current];
   const pre = Math.round(0.08 * fs);
   const post = Math.round(0.26 * fs);
   const winLen = pre + post + 1;
-  const maxLag = Math.round(0.028 * fs); // ±28 ms lag search window
+  const maxLag = Math.round(0.028 * fs);
 
-  let current = [...initialFiducialsMs];
   let keepMask = null;
 
   for (let pass = 0; pass < 2; pass++) {
@@ -884,7 +973,6 @@ export function refineFiducialsMatchedFilter(
       }
 
       if (bestVal < 0.45) {
-        // Don't warp severely corrupted artifact beats into neighbors
         next[b] = ft;
         continue;
       }
@@ -898,8 +986,7 @@ export function refineFiducialsMatchedFilter(
       }
 
       const candidate = startMs + (c + subLag) * dt;
-      // Guard against runaway shifts > 26 ms from original TI anchor
-      if (Math.abs(candidate - initialFiducialsMs[b]) > 26) {
+      if (Math.abs(candidate - anchors[b]) > 26) {
         next[b] = ft;
       } else {
         next[b] = candidate;
@@ -908,7 +995,6 @@ export function refineFiducialsMatchedFilter(
     }
 
     current = next;
-    // Only filter the Pass-2 template if enough clean beats remain
     let keptCount = 0;
     for (let i = 0; i < nextKeep.length; i++) keptCount += nextKeep[i];
     keepMask = keptCount >= 6 ? nextKeep : null;
