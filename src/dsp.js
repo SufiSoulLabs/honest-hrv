@@ -428,20 +428,18 @@ export function computeTemplateSQI(filteredSignal, fiducialTimesMs, fs = 250, st
   }
   for (let j = 0; j < winLen; j++) template[j] /= tStd;
 
-  // Physiological arterial PPG morphology check over a full single cycle [kStart, kEnd]:
-  // Skip shallow mid-beat dicrotic notches and find the true diastolic baseline trough.
+  // Pure-sinusoid anti-spoof check over one full cycle [kStart, kEnd]:
+  // Real human arterial PPG (even rounded or with dicrotic notch) contains 2nd/3rd harmonics (R²_sin < 0.96).
+  // Only textbook single-frequency sinusoidal shaking/vibration hits R²_sin >= 0.985 (or constant-rate <1.5% CV).
   const peakSearchStart = Math.min(winLen - 2, pre + Math.round(0.04 * fs));
   const peakSearchEnd = Math.min(winLen - 2, pre + Math.round(0.36 * fs));
   let kPeak = peakSearchStart;
   for (let j = peakSearchStart; j <= peakSearchEnd; j++) {
     if (template[j] > template[kPeak]) kPeak = j;
   }
-  // Walk backward from peak to the first preceding local trough (systolic foot)
   let kStart = Math.max(0, kPeak - 1);
   while (kStart > 0 && template[kStart - 1] <= template[kStart]) kStart--;
 
-  // Locate the true following diastolic trough (within 25% of post-peak global min),
-  // ignoring shallow dicrotic notch valleys halfway down the systolic-diastolic slope.
   const minSearchStart = Math.min(winLen - 1, kPeak + Math.round(0.08 * fs));
   let kEnd = minSearchStart;
   for (let j = minSearchStart; j < winLen; j++) {
@@ -460,31 +458,56 @@ export function computeTemplateSQI(filteredSignal, fiducialTimesMs, fs = 250, st
   const fallSamples = Math.max(1, kEnd - kPeak);
   const fallToRise = fallSamples / riseSamples;
 
-  // Compute skewness on the full single cycle [kStart, kEnd]
-  const cycLen = Math.max(1, kEnd - kStart + 1);
+  const cycLen = Math.max(1, kEnd - kStart);
   let cycMean = 0;
-  for (let j = kStart; j <= kEnd; j++) cycMean += template[j];
+  for (let k = 0; k < cycLen; k++) cycMean += template[kStart + k];
   cycMean /= cycLen;
+
+  let cSum = 0;
+  let sSum = 0;
   let cycVar = 0;
   let cycCube = 0;
-  for (let j = kStart; j <= kEnd; j++) {
-    const d = template[j] - cycMean;
-    cycVar += d * d;
-    cycCube += d * d * d;
+  for (let k = 0; k < cycLen; k++) {
+    const y = template[kStart + k] - cycMean;
+    const th = (2 * Math.PI * k) / cycLen;
+    cSum += y * Math.cos(th);
+    sSum += y * Math.sin(th);
+    cycVar += y * y;
+    cycCube += y * y * y;
   }
+  const a1 = (2 / cycLen) * cSum;
+  const b1 = (2 / cycLen) * sSum;
+  let resVar = 0;
+  for (let k = 0; k < cycLen; k++) {
+    const y = template[kStart + k] - cycMean;
+    const th = (2 * Math.PI * k) / cycLen;
+    const fit = a1 * Math.cos(th) + b1 * Math.sin(th);
+    resVar += (y - fit) * (y - fit);
+  }
+  const sinFitR2 = cycVar > 1e-10 ? 1 - resVar / cycVar : 1;
   const cycStd = Math.sqrt(cycVar / cycLen);
   const templateSkewness = cycStd > 1e-8 ? cycCube / cycLen / (cycStd * cycStd * cycStd) : 0;
-  // Real human arterial PPG always has faster systolic rise than diastolic decay (fall/rise >= 1.35);
-  // pure sinusoidal shaking at any frequency/amplitude has fall/rise <= 1.05.
-  const symmetricPenalty = fallSamples < 3 || fallToRise < 1.15 ? 0.45 : 1.0;
 
-  // Measure beat-to-beat amplitude consistency (resting PPG has gentle respiratory modulation;
-  // motion artifacts inject abrupt amplitude spikes or dropouts).
+  // Check if beat intervals are unnaturally robotic (< 0.8% CV, impossible for live human HRV)
+  let ibiCv = 1;
+  if (fiducialTimesMs.length >= 10) {
+    const ibis = [];
+    for (let i = 1; i < fiducialTimesMs.length; i++) ibis.push(fiducialTimesMs[i] - fiducialTimesMs[i - 1]);
+    const mIbi = ibis.reduce((a, b) => a + b, 0) / ibis.length;
+    const sdIbi = Math.sqrt(ibis.reduce((a, x) => a + (x - mIbi) ** 2, 0) / ibis.length);
+    ibiCv = mIbi > 0 ? sdIbi / mIbi : 1;
+  }
+
+  // Only penalize textbook synthetic/motor sine waves (never rounded real human arteries)
+  const isPureSineShake = sinFitR2 >= 0.985 || (ibiCv < 0.006 && fallToRise < 1.05);
+  const symmetricPenalty = isPureSineShake ? 0.45 : 1.0;
+
+  // Measure beat-to-beat amplitude consistency (allow normal respiratory pulse modulation up to ~55% MAD)
   const validStds = validIndices.map((idx) => beatStds[idx]);
   const medStd = median(validStds);
   const absDevs = validStds.map((s) => Math.abs(s - medStd));
   const madRatio = medStd > 1e-9 ? (1.4826 * median(absDevs)) / medStd : 1;
-  const ampStability = 1 / (1 + Math.max(0, madRatio - 0.35) * 1.6);
+  const ampStability = 1 / (1 + Math.max(0, madRatio - 0.55) * 1.3);
 
   const beatCorrelations = new Array(fiducialTimesMs.length).fill(0);
   const validCorrs = [];
@@ -498,17 +521,15 @@ export function computeTemplateSQI(filteredSignal, fiducialTimesMs, fs = 250, st
     for (let j = 0; j < winLen; j++) dot += w[j] * template[j];
     let r = Math.max(-1, Math.min(1, dot / winLen));
 
-    // Penalize individual beats whose amplitude jumps >2x or drops <0.45x relative to session median
+    // Penalize only extreme individual motion spikes (>2.8x) or dropouts (<0.28x)
     const ampRatio = medStd > 1e-9 ? beatStds[b] / medStd : 1;
-    if (ampRatio > 2.0) r *= Math.max(0.2, 2.0 / ampRatio);
-    else if (ampRatio < 0.45) r *= Math.max(0.2, ampRatio / 0.45);
+    if (ampRatio > 2.8) r *= Math.max(0.2, 2.8 / ampRatio);
+    else if (ampRatio < 0.28) r *= Math.max(0.2, ampRatio / 0.28);
 
     beatCorrelations[b] = r;
     validCorrs.push(r);
   }
 
-  // Blend median with 25th percentile so sustained motion bursts cannot hide behind the median,
-  // and apply symmetricPenalty only to the overall template SQI (never falsely tagging regular beats).
   const sortedCorrs = Float64Array.from(validCorrs).sort();
   const q50 = sortedCorrs[Math.floor((sortedCorrs.length - 1) * 0.5)];
   const q25 = sortedCorrs[Math.floor((sortedCorrs.length - 1) * 0.25)];

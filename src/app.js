@@ -891,7 +891,7 @@ els.btnCopyDebug.addEventListener('click', async () => {
   const r = state.lastResult;
   if (!r) return;
   const payload = JSON.stringify({
-    v: '3.3',
+    v: '3.4',
     status: r.status,
     reasons: r.reasons,
     rmssd: +r.rmssd.toFixed(2),
