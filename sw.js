@@ -1,21 +1,32 @@
-const CACHE_NAME = 'honest-hrv-v9';
+const CACHE_NAME = 'honest-hrv-v10';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.webmanifest',
   './icon.svg',
-  './src/app.js',
-  './src/camera.js',
-  './src/charts.js',
-  './src/dsp.js',
-  './src/hrv.js',
-  './src/storage.js',
+  './src/app.js?v=3.6',
+  './src/camera.js?v=3.6',
+  './src/charts.js?v=3.6',
+  './src/dsp.js?v=3.6',
+  './src/hrv.js?v=3.6',
+  './src/storage.js?v=3.6',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.all(
+          ASSETS.map((url) =>
+            fetch(new Request(url, { cache: 'reload' })).then((resp) => {
+              if (resp.ok) return cache.put(url, resp);
+            })
+          )
+        )
+      )
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -31,7 +42,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-cache' })
       .then((resp) => {
         if (resp.ok && event.request.url.startsWith(self.location.origin)) {
           const copy = resp.clone();

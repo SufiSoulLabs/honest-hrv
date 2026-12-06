@@ -636,9 +636,9 @@ function scoreChannel({ timestampsMs, values, clipPcts = [] }) {
     clipPcts.length > 0 ? clipPcts.reduce((a, b) => a + b, 0) / clipPcts.length : 0;
 
   const { snr, cleanAcRms, dcMean } = computeSignalMetrics(timestampsMs, values);
-  // Require real 8-bit dynamic range (dcMean >= 35 and AC >= 0.12 raw units) so near-black
-  // quantized Green channels can never masquerade as high-PI signals and beat clean bright Red.
-  if (dcMean < 35 || cleanAcRms < 0.12) {
+  // Require real 8-bit dynamic range (dcMean >= 20 and AC >= 0.08 raw units) so near-black
+  // quantized Green channels can never masquerade as high-PI signals while clean Green stays usable.
+  if (dcMean < 20 || cleanAcRms < 0.08) {
     return { score: 0, snr, clipPct: meanClip, sqi: 0, dcMean };
   }
 

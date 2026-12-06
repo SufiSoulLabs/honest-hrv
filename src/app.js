@@ -10,11 +10,11 @@ import {
   toOpticalDensity,
   refineFiducialsMatchedFilter,
   detectFrameDrops,
-} from './dsp.js';
-import { analyzeSession, computeBaseline } from './hrv.js';
-import { startCameraCapture, startSimulatedCapture, listRearCameras } from './camera.js';
-import { createStorage, exportSessionsCsv, exportSessionsJson } from './storage.js';
-import { drawLiveWaveform, drawTachogram, drawBaselineChart } from './charts.js';
+} from './dsp.js?v=3.6';
+import { analyzeSession, computeBaseline } from './hrv.js?v=3.6';
+import { startCameraCapture, startSimulatedCapture, listRearCameras } from './camera.js?v=3.6';
+import { createStorage, exportSessionsCsv, exportSessionsJson } from './storage.js?v=3.6';
+import { drawLiveWaveform, drawTachogram, drawBaselineChart } from './charts.js?v=3.6';
 
 const WARMUP_MS = 5000;
 const AE_LOCK_DELAY_MS = 2000;
@@ -893,7 +893,7 @@ els.btnCopyDebug.addEventListener('click', async () => {
   const r = state.lastResult;
   if (!r) return;
   const payload = JSON.stringify({
-    v: '3.5',
+    v: '3.6',
     status: r.status,
     reasons: r.reasons,
     rmssd: +r.rmssd.toFixed(2),

@@ -300,9 +300,9 @@ export function analyzeSession({
     if (snr < 2.0) {
       unreliable = true;
       reasons.push(`Signal-to-noise ratio too low (SNR ${snr.toFixed(1)}). Hold still and cover both lens & flash.`);
-    } else if (snr < 3.0) {
+    } else if (snr < 4.5) {
       borderline = true;
-      reasons.push(`Moderate signal noise (SNR ${snr.toFixed(1)}).`);
+      reasons.push(`Moderate signal noise (SNR ${snr.toFixed(1)}) — try slightly better lens/flash coverage for tighter accuracy.`);
     }
   }
 
