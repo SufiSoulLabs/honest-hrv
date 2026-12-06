@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090d12" />
+  <meta name="description" content="Honest, offline-first Android phone HRV monitor using rear-camera PPG, sub-millisecond tangent timing, and strict signal-quality gating." />
+  <title>Honest HRV — Phone Monitor</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand">
+        <img src="./icon.svg" alt="" width="28" height="28" class="brand-icon" />
+        <div>
+          <h1>Honest HRV</h1>
+          <p class="subtitle">Android Camera PPG · 100% On-Device</p>
+        </div>
+      </div>
+      <span id="baseline-chip" class="chip chip-muted" aria-live="polite">Calibrating baseline</span>
+    </header>
+
+    <main class="main-content">
+      <!-- MEASURE VIEW -->
+      <section id="view-measure" class="view active" aria-label="Measure HRV">
+        <!-- Idle State -->
+        <div id="state-idle" class="card stack-md">
+          <div class="protocol-banner">
+            <strong>Best accuracy:</strong> Measure right after waking, lying or sitting completely still, breathing naturally.
+          </div>
+
+          <div class="placement-card">
+            <svg viewBox="0 0 220 92" class="placement-svg" aria-hidden="true">
+              <rect x="12" y="10" width="90" height="72" rx="14" fill="#16202c" stroke="#334155" stroke-width="2" />
+              <circle cx="38" cy="36" r="11" fill="#090d12" stroke="#64748b" stroke-width="2" />
+              <circle cx="38" cy="36" r="4" fill="#38bdf8" />
+              <circle cx="68" cy="36" r="7" fill="#fef08a" stroke="#f59e0b" stroke-width="1.5" />
+              <text x="57" y="68" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="system-ui">Lens + Flash</text>
+              <path d="M112 46 H134" stroke="#2dd4bf" stroke-width="2" stroke-dasharray="3 3" />
+              <polygon points="134,42 142,46 134,50" fill="#2dd4bf" />
+              <ellipse cx="176" cy="46" rx="28" ry="20" fill="rgba(251, 113, 133, 0.22)" stroke="#fb7185" stroke-width="2" />
+              <text x="176" y="43" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="600" font-family="system-ui">Light touch</text>
+              <text x="176" y="56" text-anchor="middle" fill="#cbd5e1" font-size="9" font-family="system-ui">Don't press hard</text>
+            </svg>
+            <p class="hint-text">Rest your fingertip lightly over <strong>both</strong> the rear camera lens and LED flash. Pressing hard squeezes out blood flow.</p>
+          </div>
+
+          <div class="control-row">
+            <span class="control-label">Duration</span>
+            <div class="segmented" role="group" aria-label="Recording duration">
+              <button type="button" class="seg-btn active" data-duration="60">60 sec</button>
+              <button type="button" class="seg-btn" data-duration="120">120 sec</button>
+            </div>
+          </div>
+
+          <div class="control-row">
+            <span class="control-label">Posture</span>
+            <div class="segmented" role="group" aria-label="Measurement posture">
+              <button type="button" class="seg-btn" data-posture="lying">Lying</button>
+              <button type="button" class="seg-btn active" data-posture="sitting">Sitting</button>
+            </div>
+          </div>
+
+          <div id="lens-row" class="control-row hidden">
+            <label for="lens-select" class="control-label">Rear lens</label>
+            <select id="lens-select" class="select-input"></select>
+          </div>
+
+          <div id="measure-error" class="alert alert-error hidden" role="alert"></div>
+
+          <button id="btn-start" type="button" class="btn btn-primary btn-lg">
+            Start Measurement
+          </button>
+        </div>
+
+        <!-- Active Capture State (Waiting Finger / Warmup / Recording) -->
+        <div id="state-capture" class="card stack-md hidden">
+          <div class="capture-header">
+            <div class="capture-preview-wrap">
+              <video id="camera-video" playsinline muted class="camera-thumb" aria-label="Camera preview"></video>
+              <span id="contact-dot" class="contact-dot" title="Finger contact"></span>
+            </div>
+            <div class="capture-status-col">
+              <span id="phase-badge" class="badge badge-info">Waiting for finger</span>
+              <p id="coach-text" class="coach-text" aria-live="polite">Place fingertip gently over rear lens &amp; flash.</p>
+            </div>
+            <button id="btn-switch-lens" type="button" class="btn btn-ghost btn-sm hidden">Switch lens</button>
+          </div>
+
+          <div id="torch-warning" class="alert alert-warn hidden" role="status">
+            <strong>Flash did not turn on.</strong> Try <em>Switch lens</em>, or hold your fingertip under a bright lamp.
+          </div>
+
+          <div class="live-metrics-row">
+            <div class="live-stat">
+              <span class="stat-label">Remaining</span>
+              <span id="live-timer" class="stat-value mono">60s</span>
+            </div>
+            <div class="live-stat">
+              <span class="stat-label">Live Pulse <i id="pulse-dot" class="pulse-dot" aria-hidden="true"></i></span>
+              <span id="live-bpm" class="stat-value mono">-- <small>BPM</small></span>
+            </div>
+            <div class="live-stat">
+              <span class="stat-label">Signal</span>
+              <span id="live-signal" class="stat-value">Checking</span>
+            </div>
+          </div>
+
+          <div class="progress-track" aria-hidden="true">
+            <div id="capture-progress" class="progress-fill" style="width: 0%"></div>
+          </div>
+
+          <div class="canvas-box">
+            <canvas id="canvas-live" class="chart-canvas" height="120" aria-label="Live pulse waveform"></canvas>
+          </div>
+
+          <div id="hw-telemetry" class="telemetry-strip mono">Camera initializing…</div>
+
+          <button id="btn-stop" type="button" class="btn btn-secondary">Cancel</button>
+        </div>
+
+        <!-- Result State -->
+        <div id="state-result" class="stack-md hidden">
+          <div id="result-card" class="card stack-md">
+            <div class="result-top">
+              <div>
+                <span id="result-status-badge" class="badge">Reliable</span>
+                <p id="result-time" class="meta-text"></p>
+              </div>
+              <span id="result-baseline-pill" class="chip chip-muted"></span>
+            </div>
+
+            <!-- Reliable / Borderline Headline -->
+            <div id="result-headline" class="headline-grid">
+              <div class="headline-box">
+                <span class="stat-label">HRV (RMSSD)</span>
+                <div class="headline-number mono"><span id="res-rmssd">--</span><small> ms</small></div>
+                <span id="res-rmssd-ci" class="meta-text mono"></span>
+              </div>
+              <div class="headline-box">
+                <span class="stat-label">Mean Heart Rate</span>
+                <div class="headline-number mono"><span id="res-hr">--</span><small> BPM</small></div>
+              </div>
+            </div>
+
+            <!-- Unreliable Gate Notice -->
+            <div id="result-rejected" class="alert alert-error hidden" role="alert">
+              <strong>Reading Rejected — No HRV Score Shown</strong>
+              <p>The signal was too noisy to trust. Rather than guessing, please retake while holding still:</p>
+              <ul id="result-reasons-list"></ul>
+            </div>
+
+            <!-- Borderline Warning -->
+            <div id="result-caution" class="alert alert-warn hidden" role="status">
+              <strong>Borderline Quality (Excluded from 7-Day Baseline)</strong>
+              <ul id="result-caution-list"></ul>
+            </div>
+
+            <div id="result-secondary" class="metrics-grid">
+              <div class="metric-cell">
+                <span class="stat-label">ln(RMSSD)</span>
+                <span id="res-ln" class="metric-val mono">--</span>
+              </div>
+              <div class="metric-cell">
+                <span class="stat-label">SDNN</span>
+                <span id="res-sdnn" class="metric-val mono">--</span>
+              </div>
+              <div class="metric-cell">
+                <span class="stat-label">pNN50</span>
+                <span id="res-pnn50" class="metric-val mono">--</span>
+              </div>
+              <div class="metric-cell">
+                <span class="stat-label">Clean Beats</span>
+                <span id="res-beats" class="metric-val mono">--</span>
+              </div>
+            </div>
+
+            <div class="quality-panel">
+              <div class="quality-row">
+                <span>Waveform SQI</span>
+                <strong id="res-sqi" class="mono">--</strong>
+              </div>
+              <div class="quality-row">
+                <span>Perfusion (AC/DC) / SNR</span>
+                <strong id="res-perfusion" class="mono">--</strong>
+              </div>
+              <div class="quality-row">
+                <span>Rejected Beats</span>
+                <strong id="res-artifacts" class="mono">--</strong>
+              </div>
+              <div class="quality-row">
+                <span>Frame Drops / Jitter</span>
+                <strong id="res-drops" class="mono">--</strong>
+              </div>
+              <div class="quality-row">
+                <span>Capture Rate / Channel</span>
+                <strong id="res-capture" class="mono">--</strong>
+              </div>
+            </div>
+
+            <div class="stack-xs">
+              <div class="section-label-row">
+                <span class="stat-label">Beat-to-Beat Tachogram (ms)</span>
+                <span class="legend"><i class="dot-teal"></i>Clean <i class="dot-coral"></i>Rejected</span>
+              </div>
+              <div class="canvas-box">
+                <canvas id="canvas-tachogram" class="chart-canvas" height="145" aria-label="Beat-to-beat interval tachogram"></canvas>
+              </div>
+            </div>
+
+            <div id="result-note-wrap" class="stack-xs">
+              <label for="result-note-input" class="stat-label">Context note (optional)</label>
+              <div class="note-row">
+                <input id="result-note-input" type="text" maxlength="200" class="text-input" placeholder="e.g., Morning after good sleep, post-run…" />
+                <button id="btn-save-note" type="button" class="btn btn-secondary btn-sm">Save</button>
+              </div>
+            </div>
+
+            <div class="action-row">
+              <button id="btn-measure-again" type="button" class="btn btn-primary">Measure Again</button>
+              <button id="btn-view-history" type="button" class="btn btn-secondary">View History</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- HISTORY VIEW -->
+      <section id="view-history" class="view" aria-label="History and Baseline">
+        <div class="card stack-md">
+          <div class="section-label-row">
+            <h2>7-Day Personal Baseline</h2>
+            <span id="history-baseline-range" class="meta-text mono"></span>
+          </div>
+          <p id="history-baseline-desc" class="hint-text"></p>
+          <div class="canvas-box">
+            <canvas id="canvas-baseline" class="chart-canvas" height="150" aria-label="7-day HRV baseline chart"></canvas>
+          </div>
+          <div class="action-row">
+            <button id="btn-export-csv" type="button" class="btn btn-secondary btn-sm">Export CSV</button>
+            <button id="btn-export-json" type="button" class="btn btn-secondary btn-sm">Export JSON (IBIs)</button>
+          </div>
+        </div>
+
+        <div class="card stack-sm">
+          <h2>Saved Readings</h2>
+          <div id="history-empty" class="empty-state">No saved readings yet. Complete a reliable measurement to start your log.</div>
+          <ul id="history-list" class="history-list"></ul>
+        </div>
+      </section>
+
+      <!-- GUIDE & DIAGNOSTICS VIEW -->
+      <section id="view-guide" class="view" aria-label="Protocol and Diagnostics">
+        <div class="card stack-sm">
+          <h2>How to Get Honest Readings</h2>
+          <ol class="guide-list">
+            <li><strong>Same routine daily:</strong> Take your reading right after waking up (after using the bathroom), lying or sitting still.</li>
+            <li><strong>Light touch only:</strong> Rest your fingertip gently over the rear lens and flash. Pressing hard pinches capillaries and flattens the pulse.</li>
+            <li><strong>Breathe naturally:</strong> Don't force slow deep breaths during the test—controlled breathing temporarily inflates RMSSD and hides true daily trends.</li>
+            <li><strong>Watch the trend, not one day:</strong> Compare today's RMSSD against your 7-day rolling normal band (available after 3 reliable days).</li>
+          </ol>
+        </div>
+
+        <div class="card stack-sm">
+          <h2>How Accuracy Works Under the Hood</h2>
+          <ul class="guide-list">
+            <li>Reads true hardware video timestamps and reconstructs the 30 fps pulse onto a 250 Hz cubic spline.</li>
+            <li>Locks exposure/white balance after fingertip contact when supported by your Android camera driver, and auto-selects Red vs. Green channel to avoid flash clipping.</li>
+            <li>Times each heartbeat via the <strong>Intersecting Tangent</strong> systolic upstroke (proven more stable than raw peak detection) and filters artifacts with adaptive Lipponen–Tarvainen thresholds.</li>
+            <li>Fails closed: refuses to report a fake HRV number when motion or poor waveform quality exceeds safe limits.</li>
+            <li><strong>Privacy &amp; limits:</strong> 100% local in your browser—nothing leaves your phone. Not a medical device.</li>
+          </ul>
+        </div>
+
+        <div class="card stack-sm">
+          <h2>Pipeline Self-Test (Simulated Pulse)</h2>
+          <p class="hint-text">Run an accelerated 60-second synthetic 30 fps pulse through the exact DSP &amp; quality-gate engine without a camera.</p>
+          <div class="action-row">
+            <button id="btn-sim-clean" type="button" class="btn btn-secondary btn-sm">Test Clean Pulse</button>
+            <button id="btn-sim-noisy" type="button" class="btn btn-secondary btn-sm">Test Motion Rejection</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- DETAIL DIALOG -->
+    <dialog id="detail-dialog" class="detail-dialog" aria-labelledby="detail-title">
+      <div class="stack-md">
+        <div class="section-label-row">
+          <div>
+            <h2 id="detail-title">Reading Detail</h2>
+            <p id="detail-date" class="meta-text"></p>
+          </div>
+          <button id="btn-close-detail" type="button" class="btn btn-ghost btn-sm" aria-label="Close">Close</button>
+        </div>
+        <div class="metrics-grid">
+          <div class="metric-cell"><span class="stat-label">RMSSD</span><span id="det-rmssd" class="metric-val mono">--</span></div>
+          <div class="metric-cell"><span class="stat-label">Mean HR</span><span id="det-hr" class="metric-val mono">--</span></div>
+          <div class="metric-cell"><span class="stat-label">SDNN</span><span id="det-sdnn" class="metric-val mono">--</span></div>
+          <div class="metric-cell"><span class="stat-label">pNN50</span><span id="det-pnn50" class="metric-val mono">--</span></div>
+        </div>
+        <div id="det-quality" class="telemetry-strip mono"></div>
+        <div class="canvas-box">
+          <canvas id="canvas-detail-tachogram" class="chart-canvas" height="140" aria-label="Saved reading tachogram"></canvas>
+        </div>
+        <div class="note-row">
+          <input id="detail-note-input" type="text" maxlength="200" class="text-input" placeholder="Add context note…" />
+          <button id="btn-detail-save-note" type="button" class="btn btn-secondary btn-sm">Save</button>
+        </div>
+        <button id="btn-detail-delete" type="button" class="btn btn-danger btn-sm">Delete Reading</button>
+      </div>
+    </dialog>
+
+    <nav class="bottom-nav" aria-label="Primary navigation">
+      <button type="button" class="nav-btn active" data-tab="measure">Measure</button>
+      <button type="button" class="nav-btn" data-tab="history">History</button>
+      <button type="button" class="nav-btn" data-tab="guide">Guide</button>
+    </nav>
+  </div>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
