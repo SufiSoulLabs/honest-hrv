@@ -1,4 +1,4 @@
-const CACHE_NAME = 'honest-hrv-v5';
+const CACHE_NAME = 'honest-hrv-v6';
 const ASSETS = [
   './',
   './index.html',

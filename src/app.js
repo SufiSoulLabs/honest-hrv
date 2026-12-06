@@ -124,6 +124,7 @@ const els = {
   btnSaveNote: $('btn-save-note'),
   btnMeasureAgain: $('btn-measure-again'),
   btnViewHistory: $('btn-view-history'),
+  btnCopyDebug: $('btn-copy-debug'),
   // History
   historyBaselineRange: $('history-baseline-range'),
   historyBaselineDesc: $('history-baseline-desc'),
@@ -324,6 +325,7 @@ function finishRecording() {
   const durationSec = state.durationSec;
   const posture = state.posture;
 
+  const hwSnapshot = state.hw ? { torchOn: state.hw.torchOn, aeLocked: state.hw.aeLocked } : null;
   stopActiveCapture();
 
   // Keep up to PRE_PAD_MS of warm-up lead-in so zero-phase filtering has clean steady state at beat 1
@@ -398,6 +400,8 @@ function finishRecording() {
     id: `${Date.now()}-${Math.floor(Math.random() * 1e5)}`,
     timestamp: Date.now(),
     posture,
+    torchOn: hwSnapshot?.torchOn ?? null,
+    aeLocked: hwSnapshot?.aeLocked ?? null,
     ...analysis,
     simulated: state.isSimulated,
     note: state.isSimulated ? 'Simulated self-test' : '',
@@ -733,7 +737,8 @@ function renderResult(rec) {
   els.resPerfusion.textContent = `${rec.perfusionPct.toFixed(2)}% · SNR ${rec.snr.toFixed(1)}`;
   els.resArtifacts.textContent = `${rec.artifactPct.toFixed(1)}% (${rec.artifactCount})`;
   els.resDrops.textContent = `${rec.frameDropCount ?? 0} drops · ±${(rec.frameJitterMs ?? 0).toFixed(1)} ms`;
-  els.resCapture.textContent = `${rec.effectiveFps.toFixed(1)} fps · ${rec.channel.toUpperCase()}`;
+  const torchTag = rec.torchOn === true ? ' · Torch ON' : rec.torchOn === false ? ' · Torch OFF' : '';
+  els.resCapture.textContent = `${rec.effectiveFps.toFixed(1)} fps · ${rec.channel.toUpperCase()}${torchTag}`;
 
   requestAnimationFrame(() => {
     drawTachogram(els.canvasTachogram, rec.ibisMs, rec.flags);
@@ -876,6 +881,40 @@ els.btnStop.addEventListener('click', () => {
 
 els.btnMeasureAgain.addEventListener('click', () => showMeasurePanel('idle'));
 els.btnViewHistory.addEventListener('click', () => setTab('history'));
+
+els.btnCopyDebug.addEventListener('click', async () => {
+  const r = state.lastResult;
+  if (!r) return;
+  const payload = JSON.stringify({
+    v: '3.2',
+    status: r.status,
+    reasons: r.reasons,
+    rmssd: +r.rmssd.toFixed(2),
+    meanHr: +r.meanHr.toFixed(1),
+    sqi: +(r.templateSqi * 100).toFixed(1),
+    pi: +r.perfusionPct.toFixed(2),
+    snr: +r.snr.toFixed(1),
+    artPct: +r.artifactPct.toFixed(1),
+    fps: +r.effectiveFps.toFixed(1),
+    jitter: +r.frameJitterMs.toFixed(2),
+    drops: r.frameDropCount,
+    aeSteps: r.aeStepCount,
+    ch: r.channel,
+    torch: r.torchOn,
+    aeLock: r.aeLocked,
+    ibis: r.ibisMs.slice(0, 80).map((x) => Math.round(x)),
+    flags: r.flags.slice(0, 80),
+  });
+  try {
+    await navigator.clipboard.writeText(payload);
+    els.btnCopyDebug.textContent = 'Copied Debug Telemetry';
+  } catch {
+    els.btnCopyDebug.textContent = 'Copy Failed (check permissions)';
+  }
+  setTimeout(() => {
+    els.btnCopyDebug.textContent = 'Copy Debug Telemetry';
+  }, 1600);
+});
 
 els.btnSaveNote.addEventListener('click', () => {
   if (!state.lastResult || state.lastResult.simulated) return;

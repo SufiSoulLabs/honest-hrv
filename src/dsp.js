@@ -382,27 +382,39 @@ export function computeTemplateSQI(filteredSignal, fiducialTimesMs, fs = 250, st
   }
   for (let j = 0; j < winLen; j++) template[j] /= tStd;
 
-  // Physiological arterial PPG morphology check over a single cycle [kStart, kEnd]:
-  // Real fingertip PPG has a rapid systolic rise and slower diastolic decay (positive skewness).
-  // Any symmetric sinusoidal shake (at any frequency) has single-cycle skewness ≈ 0 and fall/rise ≈ 1.
+  // Physiological arterial PPG morphology check over a full single cycle [kStart, kEnd]:
+  // Skip shallow mid-beat dicrotic notches and find the true diastolic baseline trough.
   const peakSearchStart = Math.min(winLen - 2, pre + Math.round(0.04 * fs));
   const peakSearchEnd = Math.min(winLen - 2, pre + Math.round(0.36 * fs));
   let kPeak = peakSearchStart;
   for (let j = peakSearchStart; j <= peakSearchEnd; j++) {
     if (template[j] > template[kPeak]) kPeak = j;
   }
-  // Walk backward from peak to the first preceding local trough
+  // Walk backward from peak to the first preceding local trough (systolic foot)
   let kStart = Math.max(0, kPeak - 1);
   while (kStart > 0 && template[kStart - 1] <= template[kStart]) kStart--;
-  // Walk forward from peak to the first following local trough (single cycle, never skipping into next beat)
-  let kEnd = Math.min(winLen - 1, kPeak + 1);
-  while (kEnd < winLen - 1 && template[kEnd + 1] <= template[kEnd]) kEnd++;
+
+  // Locate the true following diastolic trough (within 25% of post-peak global min),
+  // ignoring shallow dicrotic notch valleys halfway down the systolic-diastolic slope.
+  const minSearchStart = Math.min(winLen - 1, kPeak + Math.round(0.08 * fs));
+  let kEnd = minSearchStart;
+  for (let j = minSearchStart; j < winLen; j++) {
+    if (template[j] < template[kEnd]) kEnd = j;
+  }
+  const globalMin = template[kEnd];
+  const deepThresh = globalMin + 0.25 * (template[kPeak] - globalMin);
+  for (let j = minSearchStart + 1; j < winLen - 1; j++) {
+    if (template[j] <= deepThresh && template[j] <= template[j - 1] && template[j] <= template[j + 1]) {
+      kEnd = j;
+      break;
+    }
+  }
 
   const riseSamples = Math.max(1, kPeak - kStart);
   const fallSamples = Math.max(1, kEnd - kPeak);
   const fallToRise = fallSamples / riseSamples;
 
-  // Compute skewness on the single isolated cycle [kStart, kEnd]
+  // Compute skewness on the full single cycle [kStart, kEnd]
   const cycLen = Math.max(1, kEnd - kStart + 1);
   let cycMean = 0;
   for (let j = kStart; j <= kEnd; j++) cycMean += template[j];
@@ -416,8 +428,9 @@ export function computeTemplateSQI(filteredSignal, fiducialTimesMs, fs = 250, st
   }
   const cycStd = Math.sqrt(cycVar / cycLen);
   const templateSkewness = cycStd > 1e-8 ? cycCube / cycLen / (cycStd * cycStd * cycStd) : 0;
-  const symmetricPenalty =
-    fallSamples < 3 || (fallToRise < 1.25 && templateSkewness < 0.35) ? 0.45 : 1.0;
+  // Real human arterial PPG always has faster systolic rise than diastolic decay (fall/rise >= 1.35);
+  // pure sinusoidal shaking at any frequency/amplitude has fall/rise <= 1.05.
+  const symmetricPenalty = fallSamples < 3 || fallToRise < 1.15 ? 0.45 : 1.0;
 
   // Measure beat-to-beat amplitude consistency (resting PPG has gentle respiratory modulation;
   // motion artifacts inject abrupt amplitude spikes or dropouts).
@@ -444,15 +457,19 @@ export function computeTemplateSQI(filteredSignal, fiducialTimesMs, fs = 250, st
     if (ampRatio > 2.0) r *= Math.max(0.2, 2.0 / ampRatio);
     else if (ampRatio < 0.45) r *= Math.max(0.2, ampRatio / 0.45);
 
-    beatCorrelations[b] = r * symmetricPenalty;
-    validCorrs.push(beatCorrelations[b]);
+    beatCorrelations[b] = r;
+    validCorrs.push(r);
   }
 
-  // Blend median with 25th percentile so sustained motion bursts cannot hide behind the median
+  // Blend median with 25th percentile so sustained motion bursts cannot hide behind the median,
+  // and apply symmetricPenalty only to the overall template SQI (never falsely tagging regular beats).
   const sortedCorrs = Float64Array.from(validCorrs).sort();
   const q50 = sortedCorrs[Math.floor((sortedCorrs.length - 1) * 0.5)];
   const q25 = sortedCorrs[Math.floor((sortedCorrs.length - 1) * 0.25)];
-  const medianCorrelation = Math.max(0, Math.min(1, (0.65 * q50 + 0.35 * q25) * ampStability));
+  const medianCorrelation = Math.max(
+    0,
+    Math.min(1, (0.65 * q50 + 0.35 * q25) * ampStability * symmetricPenalty)
+  );
 
   for (let b = 0; b < beatCorrelations.length; b++) {
     if (Number.isNaN(beatCorrelations[b])) beatCorrelations[b] = medianCorrelation;

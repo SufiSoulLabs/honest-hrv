@@ -462,3 +462,36 @@ test('computeTemplateSQI catches large-amplitude 1.1 Hz sinusoidal shake and pre
     assert.ok(err < 1.0, `Expected <1.0 ms error for ${cfg.name}, got ${err.toFixed(2)} ms`);
   }
 });
+
+test('computeTemplateSQI preserves healthy human 58 BPM PPG with prominent dicrotic notch (real-device regression)', () => {
+  const tr = generateTrueBeats({ durationMs: 65000, baseIbiMs: 1030, rsaAmplitudeMs: 40, seed: 1 });
+  const ts = [];
+  const vals = [];
+  for (let i = 0; i <= 1950; i++) {
+    const t = i * 33.333;
+    let vol = 0;
+    for (const bt of tr.beatTimesMs) {
+      const u = t - bt;
+      if (u <= 0 || u > 950) continue;
+      // Realistic arterial wave: systolic peak (+150ms), dicrotic notch (+260ms), dicrotic peak (+350ms)
+      const s = Math.exp(-0.5 * ((u - 150) / 55) ** 2);
+      const d = 0.55 * Math.exp(-0.5 * ((u - 350) / 75) ** 2);
+      vol += s + d;
+    }
+    ts.push(t);
+    vals.push(190 - 1.5 * vol);
+  }
+
+  const u = resampleCubicSpline(ts, toOpticalDensity(vals), 250);
+  const f = bandpassZeroPhase(u.values, 250, 0.5, 4.5);
+  const ti = detectFiducialsTI(f, 250, u.startMs, { invert: false }).fiducialTimesMs;
+  const mf = refineFiducialsMatchedFilter(f, ti, 250, u.startMs, { invert: false }).filter(
+    (t) => t >= 5000 && t <= 63500
+  );
+  const sqi = computeTemplateSQI(f, mf, 250, u.startMs, { invert: false });
+  const tru = tr.beatTimesMs.filter((t) => t >= 5000 && t <= 63500);
+  const err = Math.abs(computeCleanRmssd(mf) - computeCleanRmssd(tru));
+
+  assert.ok(sqi.medianCorrelation > 0.9, `Real dicrotic-notch PPG SQI must be > 0.90, got ${sqi.medianCorrelation.toFixed(3)}`);
+  assert.ok(err < 1.0, `Expected <1.0 ms error on dicrotic-notch PPG, got ${err.toFixed(2)} ms`);
+});
