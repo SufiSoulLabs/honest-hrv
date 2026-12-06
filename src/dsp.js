@@ -186,10 +186,13 @@ export function detectFiducialsTI(filteredSignal, fs = 250, startMs = 0, { inver
   // full-bandwidth p[] for crisp sub-millisecond TI upstroke timing.
   const lpf3 = butterworthBiquad('lowpass', 3.0, fs);
   const smooth = filtfiltBiquad(p, lpf3, Math.round(fs * 0.75));
-  let smoothSumSq = 0;
-  for (let i = 0; i < n; i++) smoothSumSq += smooth[i] * smooth[i];
-  const smoothRms = Math.sqrt(smoothSumSq / n);
-  if (smoothRms < 1e-6) return { fiducialTimesMs: [], peakIndices: [] };
+  // Robust scale (1.4826 * median |smooth|) so a single brief AE/motion spike in warm-up
+  // or recording cannot blow up the global floor and wipe out real faint-PI heartbeats.
+  const absSamples = [];
+  const stride = n > 2000 ? 4 : 1;
+  for (let i = 0; i < n; i += stride) absSamples.push(Math.abs(smooth[i]));
+  const robustScale = 1.4826 * median(absSamples);
+  if (robustScale < 1e-6) return { fiducialTimesMs: [], peakIndices: [] };
 
   const dtMs = 1000 / fs;
   const baseRefractory = Math.round(0.32 * fs); // max ~187 BPM
@@ -197,7 +200,7 @@ export function detectFiducialsTI(filteredSignal, fs = 250, startMs = 0, { inver
 
   let rawPeaks = [];
   for (let i = 2; i < n - 2; i++) {
-    if (smooth[i] > smooth[i - 1] && smooth[i] >= smooth[i + 1] && smooth[i] > 0.12 * smoothRms) {
+    if (smooth[i] > smooth[i - 1] && smooth[i] >= smooth[i + 1] && smooth[i] > 0.12 * robustScale) {
       let localMax = smooth[i];
       const lo = Math.max(0, i - envHalf);
       const hi = Math.min(n - 1, i + envHalf);

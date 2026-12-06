@@ -1,16 +1,16 @@
-const CACHE_NAME = 'honest-hrv-v11';
+const CACHE_NAME = 'honest-hrv-v12';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.webmanifest',
   './icon.svg',
-  './src/app.js?v=3.7',
-  './src/camera.js?v=3.7',
-  './src/charts.js?v=3.7',
-  './src/dsp.js?v=3.7',
-  './src/hrv.js?v=3.7',
-  './src/storage.js?v=3.7',
+  './src/app.js?v=3.8',
+  './src/camera.js?v=3.8',
+  './src/charts.js?v=3.8',
+  './src/dsp.js?v=3.8',
+  './src/hrv.js?v=3.8',
+  './src/storage.js?v=3.8',
 ];
 
 self.addEventListener('install', (event) => {

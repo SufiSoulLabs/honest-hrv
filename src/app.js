@@ -10,11 +10,11 @@ import {
   toOpticalDensity,
   refineFiducialsMatchedFilter,
   detectFrameDrops,
-} from './dsp.js?v=3.7';
-import { analyzeSession, computeBaseline } from './hrv.js?v=3.7';
-import { startCameraCapture, startSimulatedCapture, listRearCameras } from './camera.js?v=3.7';
-import { createStorage, exportSessionsCsv, exportSessionsJson } from './storage.js?v=3.7';
-import { drawLiveWaveform, drawTachogram, drawBaselineChart } from './charts.js?v=3.7';
+} from './dsp.js?v=3.8';
+import { analyzeSession, computeBaseline } from './hrv.js?v=3.8';
+import { startCameraCapture, startSimulatedCapture, listRearCameras } from './camera.js?v=3.8';
+import { createStorage, exportSessionsCsv, exportSessionsJson } from './storage.js?v=3.8';
+import { drawLiveWaveform, drawTachogram, drawBaselineChart } from './charts.js?v=3.8';
 
 const WARMUP_MS = 5000;
 const AE_LOCK_DELAY_MS = 2000;
@@ -494,11 +494,21 @@ function handleFrame(frame) {
     }
 
     if (elapsed >= WARMUP_MS) {
-      // Lock the top-4 non-saturated highest-SNR spatial blocks + channel for the entire recording
+      // Score only the post-AE-lock tail of warm-up so pre-lock exposure ramps never spoof channel SNR
+      const aeCutMs = state.warmupStartMs + AE_LOCK_DELAY_MS + 200;
+      const postLockIdx = state.warmupTimestamps.findIndex((wt) => wt >= aeCutMs);
+      const useSlice = postLockIdx > 0 && state.warmupTimestamps.length - postLockIdx >= 45;
+      const scoreTs = useSlice ? state.warmupTimestamps.slice(postLockIdx) : state.warmupTimestamps;
+      const sliceGrid = (grid) =>
+        useSlice
+          ? grid.map((b) => ({ values: b.values.slice(postLockIdx), clipPcts: b.clipPcts.slice(postLockIdx) }))
+          : grid;
+
+      // Lock the top non-saturated highest-SNR spatial blocks + channel for the entire recording
       const pick = selectBestSpatialBlocks(
-        state.warmupTimestamps,
-        state.warmupRedBlocks,
-        state.warmupGreenBlocks,
+        scoreTs,
+        sliceGrid(state.warmupRedBlocks),
+        sliceGrid(state.warmupGreenBlocks),
         8
       );
       state.activeChannel = pick.channel;
@@ -893,7 +903,7 @@ els.btnCopyDebug.addEventListener('click', async () => {
   const r = state.lastResult;
   if (!r) return;
   const payload = JSON.stringify({
-    v: '3.7',
+    v: '3.8',
     status: r.status,
     reasons: r.reasons,
     rmssd: +r.rmssd.toFixed(2),

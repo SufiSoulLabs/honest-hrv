@@ -610,3 +610,36 @@ test('refineFiducialsMatchedFilter re-locks dicrotic-peak jumps back to true sys
   }
   assert.equal(dicroticJumps, 0, `Expected 0 dicrotic-jump artifacts after template re-lock, got ${dicroticJumps}`);
 });
+
+test('detectFiducialsTI uses robust scale so a large warm-up brightness transient does not wipe out faint-PI beats', () => {
+  const tr = generateTrueBeats({ durationSec: 62, meanIbiMs: 880, rsaAmpMs: 25, seed: 42 });
+  const synth = synthesizePpgStream({
+    beatTimesMs: tr.beatTimesMs,
+    durationSec: 62,
+    fps: 30,
+    baseline: 65,
+    noiseStd: 0.008,
+    seed: 42,
+  });
+  const ts = synth.timestampsMs;
+  const meanV = synth.values.reduce((a, b) => a + b, 0) / synth.values.length;
+  // Scale to realistic faint PI (~0.44% at dc=65) + inject a large warm-up exposure/settle ramp in first 1.6s
+  const vals = synth.values.map((v, i) => {
+    const clean = 65 + (v - meanV) * 0.028;
+    if (ts[i] < 1200) return 2;
+    if (ts[i] < 1600) return 2 + (clean - 2) * ((ts[i] - 1200) / 400);
+    return clean;
+  });
+
+  const u = resampleCubicSpline(ts, toOpticalDensity(vals), 250);
+  const f = bandpassZeroPhase(u.values, 250, 0.5, 4.5);
+  const ti = detectFiducialsTI(f, 250, u.startMs, { invert: false }).fiducialTimesMs;
+  const mf = refineFiducialsMatchedFilter(f, ti, 250, u.startMs, { invert: false }).filter(
+    (t) => t >= 2000 && t <= ts[ts.length - 1] - 250
+  );
+  const sqi = computeTemplateSQI(f, mf, 250, u.startMs, { invert: false });
+
+  assert.ok(mf.length >= 64, `Expected >= 64 recovered active beats despite warm-up transient, got ${mf.length}`);
+  assert.ok(sqi.medianCorrelation >= 0.95, `Expected SQI >= 0.95 on clean recording, got ${sqi.medianCorrelation}`);
+});
+
