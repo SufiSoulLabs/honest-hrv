@@ -630,33 +630,32 @@ export function detectExposureSteps(timestampsMs, values) {
 
 function scoreChannel({ timestampsMs, values, clipPcts = [] }) {
   if (!timestampsMs || timestampsMs.length < 30) {
-    return { score: -1, snr: 0, clipPct: 100, sqi: 0, perfusionPct: 0 };
+    return { score: -1, snr: 0, clipPct: 100, sqi: 0, dcMean: 0 };
   }
   const meanClip =
     clipPcts.length > 0 ? clipPcts.reduce((a, b) => a + b, 0) / clipPcts.length : 0;
 
-  const { snr, cleanAcRms, dcMean, perfusionPct } = computeSignalMetrics(timestampsMs, values);
-  // Allow darker hemoglobin-rich Green blocks (dcMean >= 8) to compete when Red has low contrast
-  if (dcMean < 8 || cleanAcRms < 0.03) {
-    return { score: 0, snr, clipPct: meanClip, sqi: 0, perfusionPct };
+  const { snr, cleanAcRms, dcMean } = computeSignalMetrics(timestampsMs, values);
+  // Require real 8-bit dynamic range (dcMean >= 35 and AC >= 0.12 raw units) so near-black
+  // quantized Green channels can never masquerade as high-PI signals and beat clean bright Red.
+  if (dcMean < 35 || cleanAcRms < 0.12) {
+    return { score: 0, snr, clipPct: meanClip, sqi: 0, dcMean };
   }
 
   const uniform = resampleCubicSpline(timestampsMs, values, 250);
   if (uniform.values.length < 250 * 2) {
-    return { score: -1, snr, clipPct: meanClip, sqi: 0, perfusionPct };
+    return { score: -1, snr, clipPct: meanClip, sqi: 0, dcMean };
   }
   const pulse = bandpassZeroPhase(uniform.values, 250, 0.5, 4.5);
   const { fiducialTimesMs } = detectFiducialsTI(pulse, 250, uniform.startMs);
   const { medianCorrelation } = computeTemplateSQI(pulse, fiducialTimesMs, 250, uniform.startMs);
 
-  // Penalize clipped pixels sharply so saturated blocks lose cleanly to unclipped capillaries
+  // Penalize clipped pixels sharply so saturated Red loses cleanly to well-lit Green
   const clipPenalty = meanClip <= 5 ? 1 : Math.max(0.03, 1 - (meanClip - 5) / 30);
   const sqiBonus = Math.max(0.1, medianCorrelation);
-  // Modest perfusion bonus prefers high-contrast Green over washed-out 0.3% Red
-  const piBonus = Math.min(2.5, Math.max(0.5, Math.sqrt(Math.max(0.1, perfusionPct))));
-  const score = snr * sqiBonus * clipPenalty * piBonus;
+  const score = snr * sqiBonus * clipPenalty;
 
-  return { score, snr, clipPct: meanClip, sqi: medianCorrelation, perfusionPct };
+  return { score, snr, clipPct: meanClip, sqi: medianCorrelation, dcMean };
 }
 
 /**
@@ -666,8 +665,8 @@ export function selectBestChannel(red, green) {
   const redStats = scoreChannel(red);
   const greenStats = scoreChannel(green);
 
-  // Small preference for Red only when nearly tied and unclipped (deeper capillary penetration)
-  const channel = greenStats.score > redStats.score * 1.08 ? 'green' : 'red';
+  // Slight preference for Red when unclipped and tied (stronger 8-bit luminance under white LED)
+  const channel = greenStats.score > redStats.score * 1.15 ? 'green' : 'red';
   return {
     channel,
     red: redStats,
@@ -704,8 +703,10 @@ export function selectBestSpatialBlocks(timestampsMs, redBlocks, greenBlocks, to
   const redMean = topRed.reduce((acc, x) => acc + Math.max(0, x.score), 0) / Math.max(1, topRed.length);
   const greenMean =
     topGreen.reduce((acc, x) => acc + Math.max(0, x.score), 0) / Math.max(1, topGreen.length);
+  const redDc = topRed.reduce((acc, x) => acc + (x.dcMean || 0), 0) / Math.max(1, topRed.length);
+  const greenDc = topGreen.reduce((acc, x) => acc + (x.dcMean || 0), 0) / Math.max(1, topGreen.length);
 
-  const pickGreen = greenMean > redMean * 1.05;
+  const pickGreen = greenMean > redMean * 1.15;
   const chosen = pickGreen ? topGreen : topRed;
   const positive = chosen.filter((c) => c.score > 0);
   const blockIndices = (positive.length > 0 ? positive : chosen).map((c) => c.idx);
@@ -716,6 +717,8 @@ export function selectBestSpatialBlocks(timestampsMs, redBlocks, greenBlocks, to
     score: pickGreen ? greenMean : redMean,
     redScore: redMean,
     greenScore: greenMean,
+    redDc,
+    greenDc,
   };
 }
 

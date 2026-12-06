@@ -535,26 +535,36 @@ test('two-stage detector eliminates missed beats on weak 0.37% PI + 55% breathin
   );
 });
 
-test('selectBestChannel prefers darker hemoglobin-rich Green (dc=16) over low-contrast 0.35% Red', () => {
+test('selectBestChannel rejects near-black 8-bit-crushed Green (dc=12) in favor of clean Red, but picks well-lit Green (dc=70) when cleaner', () => {
   const tr = generateTrueBeats({ durationMs: 8000, baseIbiMs: 850, rsaAmplitudeMs: 20, seed: 31 });
-  const weakRed = synthesizePpgStream({
+  const cleanRed = synthesizePpgStream({
     beatTimesMs: tr.beatTimesMs,
     durationMs: 8000,
     fps: 30,
-    dcLevel: 215,
-    acAmplitude: 0.4,
-    noiseStd: 0.18,
+    dcLevel: 200,
+    acAmplitude: 1.0,
+    noiseStd: 0.12,
     seed: 32,
   });
-  const richGreen = synthesizePpgStream({
+  const crushedGreen = synthesizePpgStream({
     beatTimesMs: tr.beatTimesMs,
     durationMs: 8000,
     fps: 30,
-    dcLevel: 16,
-    acAmplitude: 0.85,
-    noiseStd: 0.08,
+    dcLevel: 12,
+    acAmplitude: 0.25,
+    noiseStd: 0.04,
     seed: 33,
   });
-  const choice = selectBestChannel(weakRed, richGreen);
-  assert.equal(choice.channel, 'green');
+  assert.equal(selectBestChannel(cleanRed, crushedGreen).channel, 'red');
+
+  const brightGreen = synthesizePpgStream({
+    beatTimesMs: tr.beatTimesMs,
+    durationMs: 8000,
+    fps: 30,
+    dcLevel: 70,
+    acAmplitude: 3.5,
+    noiseStd: 0.08,
+    seed: 34,
+  });
+  assert.equal(selectBestChannel(cleanRed, brightGreen).channel, 'green');
 });
